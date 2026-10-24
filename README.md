@@ -42,9 +42,12 @@ npm run dev
 | `npm run lint` | Lints both |
 | `npm run typecheck` | Type-checks the server |
 | `npm run db:up` / `npm run db:down` | Starts / stops Postgres + Redis |
+| `npm run db:migrate` | `prisma migrate dev` (create/apply a migration after a schema change) |
 | `npm run db:setup` | `prisma migrate deploy` + seed |
 | `npm run db:reset` | `prisma migrate reset` (drops, re-migrates, re-seeds) |
 | `npm run db:studio` | Opens Prisma Studio |
+| `npm test` | Runs the server unit tests (Jest) |
+| `npm run test:e2e` | Runs the client end-to-end tests (Playwright) |
 | `npm run check` | Lint + typecheck + format:check for server and client |
 
 The server also exposes a health check at `GET /health` (also available as `GET /api/health`).
@@ -58,12 +61,23 @@ The server also exposes a health check at `GET /health` (also available as `GET 
 
 ### Authentication APIs
 
+Authentication is handled by [Better Auth](https://www.better-auth.com). Sessions are stored in the database and sent as the `better-auth.session_token` cookie. Public sign-up is disabled: accounts are created by an admin.
+
 | Method | Endpoint | Description | Authentication |
 |--------|----------|-------------|----------------|
-| POST | `/api/auth/signup` | Register a new user | No |
-| POST | `/api/auth/login` | Login user | No |
-| POST | `/api/auth/logout` | Logout user | No |
-| GET | `/api/auth/user` | Get authenticated user details | Yes |
+| POST | `/api/auth/sign-in/email` | Sign in with email and password (rate limited) | No |
+| POST | `/api/auth/sign-out` | Sign out and revoke the current session | Yes |
+| GET | `/api/auth/get-session` | Get the current user and session | Yes |
+
+### User APIs (admin only)
+
+| Method | Endpoint | Description | Authentication |
+|--------|----------|-------------|----------------|
+| POST | `/api/user` | Create a new user | Admin |
+| PUT | `/api/user/:id` | Update an existing user | Admin |
+| DELETE | `/api/user/:id` | Delete a user | Admin |
+| GET | `/api/users` | Get all users (default: offset=0, limit=10) | Admin |
+| GET | `/api/user/:id` | Get user by ID | Admin |
 
 ### Area APIs
 
@@ -135,109 +149,63 @@ The server also exposes a health check at `GET /health` (also available as `GET 
 
 ## Postman Setup & Usage Guide
 
-### 1. Sign Up (Create New Account)
+### 1. Create the First Admin
 
-Create a new user account:
-```
-POST /api/auth/signup
-```
-
-**Request Body (JSON):**
-```json
-{
-  "email": "email@example.com",
-  "password": "your_password"
-}
+Public sign-up is disabled. Bootstrap an admin from the `ADMIN_*` values in `server/.env`:
+```bash
+npm --prefix server run create-admin
 ```
 
-**Response:** 201 Created
+Further accounts are created by an admin through `POST /api/user`.
 
 ---
 
-### 2. Login
+### 2. Sign In
 
-Login with your credentials:
 ```
-POST /api/auth/login
+POST /api/auth/sign-in/email
 ```
 
 **Request Body (JSON):**
 ```json
 {
-  "email": "same_email@example.com",
+  "email": "admin@example.com",
   "password": "your_password"
 }
 ```
 
 **Response:** 200 OK
 
-You will receive a JWT token that looks like this:
-```
-<HEADER>.<PAYLOAD>.<SIGNATURE>
-```
-
-The JWT token consists of three parts separated by periods:
-- **Header**: `<HEADER>`
-- **Payload**: `<PAYLOAD>`
-- **Signature**: `<SIGNATURE>`
-
-**Important:** Copy this entire token for use in subsequent requests via Postman
+The response sets a `better-auth.session_token` cookie. Postman stores it in its cookie jar and sends it with every following request to the same host, so no manual header is needed.
 
 ---
 
-### 3. Setting Up Authentication for Subsequent Requests in Postman
+### 3. Verify the Session
 
-You are now logged in. To authenticate your requests:
-
-1. Go to the **Headers** tab in your request
-2. Add a new header:
-   - **Key**: `Cookie`
-   - **Value**: `jwt=YOUR_TOKEN_HERE`
-
-**Example:**
 ```
-Cookie: jwt=<HEADER>.<PAYLOAD>.<SIGNATURE>
-```
-
----
-
-### 4. Verify Authentication
-
-Check if you are currently authenticated:
-```
-GET /api/auth/user
-```
-
-**Headers:**
-```
-Cookie: jwt=YOUR_TOKEN_HERE
+GET /api/auth/get-session
 ```
 
 **Response:**
-- **Status Code 200**: You are authenticated successfully
-- The response will contain your user information
+- **200 OK** with the user and session when signed in
+- **200 OK** with `null` when no valid session cookie was sent
 
 ---
 
-### 5. Making Authenticated Requests
+### 4. Making Authenticated Requests
 
-**All subsequent requests require authentication.** Always include the Cookie header with your JWT token.
+All other APIs require the session cookie. A request without it returns **401 Unauthorized**.
 
 #### Example: Get All Regions
 ```
 GET /api/regions
-Headers:
-  Cookie: jwt=YOUR_TOKEN_HERE
 ```
 
 #### Example: Create a New Area
 ```
 POST /api/area
-Headers:
-  Cookie: jwt=YOUR_TOKEN_HERE
-  Content-Type: application/json
+Content-Type: application/json
 
-Body (JSON):
 {
   "name": "Agargaon",
   "region_id": "550e8400-e29b-41d4-a716-446655440000"
@@ -247,9 +215,17 @@ Body (JSON):
 #### Example: Get Retailers with Filters
 ```
 GET /api/retailers?region_id=550e8400-e29b-41d4-a716-446655440000&assigned=true
-Headers:
-  Cookie: jwt=YOUR_TOKEN_HERE
 ```
+
+---
+
+### 5. Sign Out
+
+```
+POST /api/auth/sign-out
+```
+
+The session is deleted from the database, so the cookie stops working immediately.
 
 ---
 
@@ -257,7 +233,8 @@ Headers:
 
 | Step | Endpoint | Method | Authentication Required |
 |------|----------|--------|------------------------|
-| 1. Sign Up | `/api/auth/signup` | POST | No |
-| 2. Login | `/api/auth/login` | POST | No |
-| 3. Verify Auth | `/api/auth/user` | GET | Yes (Cookie with JWT) |
-| 4. All Other APIs | Various | Various | Yes (Cookie with JWT) |
+| 1. Create admin | `npm --prefix server run create-admin` | CLI | No |
+| 2. Sign in | `/api/auth/sign-in/email` | POST | No |
+| 3. Verify session | `/api/auth/get-session` | GET | Session cookie |
+| 4. All other APIs | Various | Various | Session cookie |
+| 5. Sign out | `/api/auth/sign-out` | POST | Session cookie |

@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Server } from 'node:http';
 import { toNodeHandler } from 'better-auth/node';
 import { auth } from './auth.js';
 import { env } from './config/env.js';
@@ -72,6 +73,8 @@ app.use((_req, res) => {
 // Centralized error handler (must be last)
 app.use(errorHandler);
 
+let server: Server | undefined;
+
 const startServer = async () => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -80,7 +83,7 @@ const startServer = async () => {
     await connectRedis();
     logger.info('Redis connected successfully');
 
-    app.listen(env.PORT, () => {
+    server = app.listen(env.PORT, () => {
       logger.info(`Server is running on port ${env.PORT}`, { env: env.NODE_ENV });
     });
   } catch (error) {
@@ -93,8 +96,19 @@ const startServer = async () => {
 
 startServer();
 
+function closeHttpServer() {
+  return new Promise<void>((resolve) => {
+    if (!server) {
+      resolve();
+      return;
+    }
+    server.close(() => resolve());
+  });
+}
+
 async function gracefulShutdown(signal: string) {
   logger.info(`${signal} received. Shutting down gracefully...`);
+  await closeHttpServer();
   await disconnectRedis();
   await prisma.$disconnect();
   process.exit(0);
